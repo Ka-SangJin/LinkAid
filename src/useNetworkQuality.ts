@@ -1,23 +1,74 @@
 import { useEffect, useState } from 'react'
 
-type Sample = {
+export type NetworkSample = {
+  time: number
   latency: number | null
-  success: boolean
+  status: 'success' | 'failure' | 'offline'
+  failureRate: number | null
+}
+
+type NetworkState = {
+  attempts: boolean[]
+  history: NetworkSample[]
 }
 
 export function useNetworkQuality(online: boolean) {
-  const [samples, setSamples] = useState<Sample[]>([])
+  const [state, setState] = useState<NetworkState>({
+    attempts: [],
+    history: [],
+  })
 
   useEffect(() => {
-    if (!online) return
-
     let active = true
     let busy = false
 
+    const record = (
+      status: NetworkSample['status'],
+      latency: number | null,
+    ) => {
+      if (!active) return
+
+      const time = Date.now()
+
+      setState((prev) => {
+        const attempts =
+          status === 'offline'
+            ? prev.attempts
+            : [...prev.attempts, status === 'success'].slice(-10)
+
+        const failureRate = attempts.length
+          ? Math.round(
+              (attempts.filter((success) => !success).length /
+                attempts.length) *
+                100,
+            )
+          : 0
+
+        return {
+          attempts,
+          history: [
+            ...prev.history,
+            {
+              time,
+              latency,
+              status,
+              failureRate: status === 'offline' ? null : failureRate,
+            },
+          ].slice(-24),
+        }
+      })
+    }
+
     const measure = async () => {
+      if (!online) {
+        record('offline', null)
+        return
+      }
+
       if (busy) return
 
       busy = true
+
       const start = performance.now()
 
       try {
@@ -26,23 +77,11 @@ export function useNetworkQuality(online: boolean) {
           signal: AbortSignal.timeout(3000),
         })
 
-        if (!response.ok) {
-          throw new Error('서버 응답 오류')
-        }
+        if (!response.ok) throw new Error()
 
-        const latency = Math.round(performance.now() - start)
-
-        if (active) {
-          setSamples((prev) =>
-            [...prev, { latency, success: true }].slice(-10)
-          )
-        }
+        record('success', Math.round(performance.now() - start))
       } catch {
-        if (active) {
-          setSamples((prev) =>
-            [...prev, { latency: null, success: false }].slice(-10)
-          )
-        }
+        record('failure', null)
       } finally {
         busy = false
       }
@@ -58,12 +97,11 @@ export function useNetworkQuality(online: boolean) {
     }
   }, [online])
 
-  const latest = samples.at(-1)
+  const latest = state.history.at(-1)
 
-  const failureRate = samples.length
+  const failureRate = state.attempts.length
     ? Math.round(
-        (samples.filter((s) => !s.success).length /
-          samples.length) * 100
+        (state.attempts.filter((s) => !s).length / state.attempts.length) * 100,
       )
     : 0
 
@@ -73,11 +111,11 @@ export function useNetworkQuality(online: boolean) {
   if (!online) {
     quality = '오프라인'
     color = '#ef4444'
-  } else if (latest) {
-    if (!latest.success) {
-      quality = '서버 연결 불가'
-      color = '#ef4444'
-    } else if ((latest.latency ?? 0) > 300) {
+  } else if (latest?.status === 'failure') {
+    quality = '서버 연결 불가'
+    color = '#ef4444'
+  } else if (latest?.status === 'success') {
+    if ((latest.latency ?? 0) > 300) {
       quality = '연결 지연'
       color = '#f59e0b'
     } else {
@@ -87,9 +125,10 @@ export function useNetworkQuality(online: boolean) {
   }
 
   return {
-    latency: online ? latest?.latency ?? null : null,
+    latency: online ? (latest?.latency ?? null) : null,
     failureRate,
     quality,
     color,
+    history: state.history,
   }
 }

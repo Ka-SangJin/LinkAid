@@ -31,11 +31,7 @@ export default function NetworkBenchmark() {
       },
       {
         name: '절약 모드',
-        body: JSON.stringify([
-          item.id,
-          item.message,
-          item.createdAt,
-        ]),
+        body: JSON.stringify([item.id, item.message, item.createdAt]),
         times: [] as number[],
       },
     ]
@@ -44,9 +40,7 @@ export default function NetworkBenchmark() {
 
     try {
       for (let i = 0; i < 5; i++) {
-        const ordered = i % 2 === 0
-          ? modes
-          : [...modes].reverse()
+        const ordered = i % 2 === 0 ? modes : [...modes].reverse()
 
         for (const mode of ordered) {
           const start = performance.now()
@@ -83,39 +77,31 @@ export default function NetworkBenchmark() {
           bytes: new TextEncoder().encode(mode.body).length,
           average: mode.times.length
             ? Math.round(
-                mode.times.reduce((a, b) => a + b, 0) /
-                mode.times.length
+                mode.times.reduce((a, b) => a + b, 0) / mode.times.length,
               )
             : null,
           success: mode.times.length * 20,
-        }))
+        })),
       )
     } finally {
       setRunning(false)
     }
   }
 
-  const maxBytes = Math.max(
-    1,
-    ...results.map((r) => r.bytes)
-  )
+  const maxBytes = Math.max(1, ...results.map((r) => r.bytes))
 
   return (
     <section className="panel benchmark-panel">
       <h2>네트워크 성능 비교 실험</h2>
 
-      <p className="notice">
-        동일한 메시지로 모드별 HTTP 요청 5회 측정
-      </p>
+      <p className="notice">동일한 메시지로 모드별 HTTP 요청 5회 측정</p>
 
       <button
         className="location-button"
         disabled={running}
         onClick={runBenchmark}
       >
-        {running
-          ? `실험 진행 중 (${progress}/10)`
-          : '성능 실험 시작'}
+        {running ? `실험 진행 중 (${progress}/10)` : '성능 실험 시작'}
       </button>
 
       <div className="benchmark-results">
@@ -129,21 +115,16 @@ export default function NetworkBenchmark() {
               <div
                 className="benchmark-bar"
                 style={{
-                  width: `${result.bytes / maxBytes * 100}%`,
+                  width: `${(result.bytes / maxBytes) * 100}%`,
                   background:
-                    result.mode === '일반 모드'
-                      ? '#38bdf8'
-                      : '#22c55e',
+                    result.mode === '일반 모드' ? '#38bdf8' : '#22c55e',
                 }}
               />
             </div>
 
             <p>
-              평균 응답시간: {
-                result.average !== null
-                  ? `${result.average} ms`
-                  : '--'
-              }
+              평균 응답시간:{' '}
+              {result.average !== null ? `${result.average} ms` : '--'}
             </p>
 
             <p>요청 성공률: {result.success}%</p>
@@ -153,10 +134,8 @@ export default function NetworkBenchmark() {
 
       {results.length === 2 && (
         <p className="benchmark-summary">
-          요청 본문 절감률: {
-            ((1 - results[1].bytes / results[0].bytes) * 100)
-              .toFixed(1)
-          }%
+          요청 본문 절감률:{' '}
+          {((1 - results[1].bytes / results[0].bytes) * 100).toFixed(1)}%
         </p>
       )}
     </section>
