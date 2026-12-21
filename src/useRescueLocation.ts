@@ -7,11 +7,9 @@ export type RescueLocation = {
 }
 
 export function useRescueLocation() {
-  const [location, setLocation] =
-    useState<RescueLocation | null>(null)
+  const [location, setLocation] = useState<RescueLocation | null>(null)
 
-  const [locationStatus, setLocationStatus] =
-    useState('위치 미확인')
+  const [locationStatus, setLocationStatus] = useState('위치 미확인')
 
   const getLocation = () => {
     if (!navigator.geolocation) {
@@ -38,7 +36,7 @@ export function useRescueLocation() {
         enableHighAccuracy: false,
         timeout: 10000,
         maximumAge: 60000,
-      }
+      },
     )
   }
 

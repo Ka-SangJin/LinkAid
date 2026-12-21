@@ -1,146 +1,197 @@
+import { calculateRetryDelay } from './retryPolicy'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
+import type { RequestPriority } from './queueStore'
 import { useNetworkQuality } from './useNetworkQuality'
-import {
-  useRescueLocation,
-  type RescueLocation
-} from './useRescueLocation'
+import { useRescueLocation } from './useRescueLocation'
 import AdminDashboard from './AdminDashboard'
+import UserDashboard from './UserDashboard'
 
-type RescueMessage = {
-  id: string
-  message: string
-  createdAt: string
-  location?: RescueLocation
-}
+import {
+  readQueue,
+  addRequest,
+  removeRequest,
+  migrateLegacyQueue,
+  type RescueMessage,
+} from './queueStore'
 
 function App() {
   const [online, setOnline] = useState(navigator.onLine)
   const network = useNetworkQuality(online)
-const rescueLocation = useRescueLocation()
+  const rescueLocation = useRescueLocation()
 
-const [forceCompact, setForceCompact] = useState(false)
-
-const [lastTransfer, setLastTransfer] = useState<{
-  original: number
-  sent: number
-} | null>(null)
-
-const compactMode =
-  forceCompact ||
-  (network.latency !== null && network.latency > 300) ||
-  network.failureRate >= 20
-
-const [message, setMessage] = useState('')
-  const [syncStatus, setSyncStatus] = useState('전송 대기')
+  const [forceCompact, setForceCompact] = useState(false)
+  const [message, setMessage] = useState('')
+  const [priority, setPriority] = useState<RequestPriority>('normal')
+  const [syncStatus, setSyncStatus] = useState('저장소 준비 중')
   const [sending, setSending] = useState(false)
-const [adminMode, setAdminMode] = useState(false)
+  const [adminMode, setAdminMode] = useState(false)
+  const [queueReady, setQueueReady] = useState(false)
+  const [queue, setQueue] = useState<RescueMessage[]>([])
 
-  const [queue, setQueue] = useState<RescueMessage[]>(() => {
-    try {
-      const data = JSON.parse(
-        localStorage.getItem('linkaid-queue') || '[]'
-      )
-      return Array.isArray(data) ? data : []
-    } catch {
-      return []
-    }
+  const [lastTransfer, setLastTransfer] = useState<{
+    original: number
+    sent: number
+  } | null>(null)
+
+  const sendingRef = useRef(false)
+  const savingRef = useRef(false)
+
+  const retryCountRef = useRef(0)
+  const retryAtRef = useRef(0)
+
+  const [retryInfo, setRetryInfo] = useState({
+    attempt: 0,
+    seconds: 0,
   })
 
-  const queueRef = useRef(queue)
-  const sendingRef = useRef(false)
+  const resetRetry = useCallback(() => {
+    retryCountRef.current = 0
+    retryAtRef.current = 0
 
-  const persistQueue = useCallback((updated: RescueMessage[]) => {
-    try {
-      localStorage.setItem(
-        'linkaid-queue',
-        JSON.stringify(updated)
-      )
+    setRetryInfo({
+      attempt: 0,
+      seconds: 0,
+    })
+  }, [])
 
-      queueRef.current = updated
-      setQueue(updated)
-      return true
-    } catch {
-      setSyncStatus('로컬 저장 실패')
-      return false
+  const compactMode =
+    forceCompact ||
+    (network.latency !== null && network.latency > 300) ||
+    network.failureRate >= 20
+
+  const refreshQueue = useCallback(async () => {
+    const data = await readQueue()
+    setQueue(data)
+    return data
+  }, [])
+
+  useEffect(() => {
+    let active = true
+
+    const initialize = async () => {
+      try {
+        await migrateLegacyQueue()
+
+        const data = await readQueue()
+
+        if (active) {
+          setQueue(data)
+          setQueueReady(true)
+          setSyncStatus('저장소 준비 완료')
+        }
+      } catch {
+        if (active) {
+          setSyncStatus('IndexedDB 초기화 실패')
+        }
+      }
+    }
+
+    void initialize()
+
+    return () => {
+      active = false
     }
   }, [])
 
   const flushQueue = useCallback(async () => {
     if (
+      !queueReady ||
       sendingRef.current ||
       !navigator.onLine ||
-      queueRef.current.length === 0
-    ) return
+      Date.now() < retryAtRef.current
+    )
+      return
 
     sendingRef.current = true
-    setSending(true)
 
     try {
-      while (navigator.onLine && queueRef.current.length > 0) {
-        const item = queueRef.current[0]
+      let pending = await refreshQueue()
 
-const originalBody = JSON.stringify(item)
+      if (pending.length === 0) return
 
-const body = compactMode
-  ? JSON.stringify([
-      item.id,
-      item.message,
-      item.createdAt,
-      ...(item.location ? [item.location] : []),
-    ])
-  : originalBody
+      setSending(true)
 
-const originalBytes = new TextEncoder().encode(originalBody).length
-const sentBytes = new TextEncoder().encode(body).length
+      while (navigator.onLine && pending.length > 0) {
+        const item = pending[0]
 
-setSyncStatus('전송 중...')
+        const originalBody = JSON.stringify({
+          id: item.id,
+          message: item.message,
+          createdAt: item.createdAt,
+          ...(item.location ? { location: item.location } : {}),
+        })
+
+        const body = compactMode
+          ? JSON.stringify([
+              item.id,
+              item.message,
+              item.createdAt,
+              ...(item.location ? [item.location] : []),
+            ])
+          : originalBody
+
+        const originalBytes = new TextEncoder().encode(originalBody).length
+
+        const sentBytes = new TextEncoder().encode(body).length
+
+        setSyncStatus('전송 중...')
 
         const response = await fetch('/api/messages', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: body,
+          body,
           signal: AbortSignal.timeout(5000),
         })
 
-        if (!response.ok) {
-          throw new Error('전송 실패')
-        }
+        if (!response.ok) throw new Error()
 
         const result = await response.json()
 
         if (!result.success || result.id !== item.id) {
-          throw new Error('서버 응답 오류')
+          throw new Error()
         }
 
-        const updated = queueRef.current.filter(
-          (msg) => msg.id !== item.id
-        )
+        await removeRequest(item.id)
 
-        if (!persistQueue(updated)) break
+        resetRetry()
+
+        pending = await refreshQueue()
 
         setLastTransfer({
-  original: originalBytes,
-  sent: sentBytes,
-})
+          original: originalBytes,
+          sent: sentBytes,
+        })
 
-setSyncStatus('테스트 서버 수신 완료')
+        setSyncStatus('테스트 서버 수신 완료')
       }
     } catch {
-      setSyncStatus('전송 실패 · 재시도 예정')
+      retryCountRef.current += 1
+
+      const delay = calculateRetryDelay(retryCountRef.current)
+
+      retryAtRef.current = Date.now() + delay
+
+      setRetryInfo({
+        attempt: retryCountRef.current,
+        seconds: Math.ceil(delay / 1000),
+      })
+
+      setSyncStatus('전송 실패 · 적응형 재시도 대기')
     } finally {
       sendingRef.current = false
       setSending(false)
     }
-  }, [persistQueue, compactMode])
+  }, [queueReady, compactMode, refreshQueue, resetRetry])
 
   useEffect(() => {
     const updateStatus = () => {
       setOnline(navigator.onLine)
 
       if (navigator.onLine) {
+        resetRetry()
         void flushQueue()
       } else {
         setSyncStatus('오프라인 · 전송 대기')
@@ -151,196 +202,90 @@ setSyncStatus('테스트 서버 수신 완료')
     window.addEventListener('offline', updateStatus)
 
     const timer = setInterval(() => {
-      void flushQueue()
-    }, 5000)
+      const remaining = Math.max(
+        0,
+        Math.ceil((retryAtRef.current - Date.now()) / 1000),
+      )
 
-    void flushQueue()
+      setRetryInfo({
+        attempt: retryCountRef.current,
+        seconds: remaining,
+      })
 
-    return () => {
+      if (remaining === 0 && queue.length > 0) {
+        void flushQueue()
+      }
+    }, 1000)
+
+return () => {
       window.removeEventListener('online', updateStatus)
       window.removeEventListener('offline', updateStatus)
       clearInterval(timer)
     }
-  }, [flushQueue])
+  }, [flushQueue, resetRetry, queue.length])
 
-  const saveMessage = () => {
-    if (!message.trim()) return
+  const saveMessage = async () => {
+    if (!message.trim() || savingRef.current) return
 
-    const newMessage: RescueMessage = {
-  id: crypto.randomUUID(),
-  message: message.trim(),
-  createdAt: new Date().toISOString(),
+    if (!queueReady) {
+      setSyncStatus('저장소가 준비되지 않았습니다.')
+      return
+    }
 
-  ...(rescueLocation.location
-    ? { location: rescueLocation.location }
-    : {}),
-}
+    savingRef.current = true
 
-    const updated = [...queueRef.current, newMessage]
+    try {
+      const item: RescueMessage = {
+        id: crypto.randomUUID(),
+        message: message.trim(),
+        priority,
+        createdAt: new Date().toISOString(),
 
-    if (persistQueue(updated)) {
-      setMessage('')
-      setSyncStatus('로컬에 저장됨 · 전송 대기')
+        ...(rescueLocation.location
+          ? { location: rescueLocation.location }
+          : {}),
+      }
+
+      await addRequest(item)
+
+      setMessage((current) => (current === message ? '' : current))
+
+      setSyncStatus('IndexedDB 저장 완료')
+
+      await refreshQueue()
+
       void flushQueue()
+    } catch {
+      setSyncStatus('저장소 접근 오류')
+    } finally {
+      savingRef.current = false
     }
   }
 
   if (adminMode) {
+    return <AdminDashboard onBack={() => setAdminMode(false)} />
+  }
+
   return (
-    <AdminDashboard onBack={() => setAdminMode(false)} />
-  )
-}
-
-return (
-    <div className="app">
-      <header>
-        <h1>LinkAid</h1>
-
-<button
-  className="location-button"
-  onClick={() => setAdminMode(true)}
->
-  관리자
-</button>
-
-        <span className={`status ${online ? 'online' : 'offline'}`}>
-          ● {online ? '온라인' : '오프라인'}
-        </span>
-      </header>
-
-      <main className="user-main">
-        <section className="intro">
-          <h2>연결이 불안정해도, 도움은 계속됩니다.</h2>
-          <p>재난 대응 통신 지원 플랫폼</p>
-        </section>
-
-        <section className="panel">
-          <h2>긴급 구조 요청</h2>
-
-<div className="location-box">
-  <button
-    className="location-button"
-    onClick={rescueLocation.getLocation}
-  >
-    현재 위치 확인 및 첨부
-  </button>
-
-  <p>{rescueLocation.locationStatus}</p>
-
-  {rescueLocation.location && (
-    <>
-      <p>위도: {rescueLocation.location.latitude.toFixed(6)}</p>
-      <p>경도: {rescueLocation.location.longitude.toFixed(6)}</p>
-      <p>
-        위치 정확도: 약 {
-          Math.round(rescueLocation.location.accuracy)
-        }m
-      </p>
-
-      <button onClick={rescueLocation.clearLocation}>
-        위치 제거
-      </button>
-    </>
-  )}
-</div>
-
-<textarea
-            placeholder="현재 상황을 입력하세요."
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-          />
-
-          <button
-            className="sos-button"
-            disabled={!message.trim()}
-            onClick={saveMessage}
-          >
-            SOS 테스트 요청
-          </button>
-
-          <p className="notice">
-            개발용 프로토타입 · 실제 구조기관과 연결되지 않음
-          </p>
-        </section>
-
-        <section className="panel">
-  <h2>네트워크 상태</h2>
-
-  <div className="network-grid">
-    <div className="metric">
-      <small>연결 품질</small>
-      <h3 style={{ color: network.color }}>
-        {network.quality}
-      </h3>
-    </div>
-
-    <div className="metric">
-      <small>서버 응답시간</small>
-      <h3>
-        {network.latency !== null
-          ? `${network.latency} ms`
-          : '--'}
-      </h3>
-    </div>
-
-    <div className="metric">
-      <small>최근 요청 실패율</small>
-      <h3>{network.failureRate}%</h3>
-    </div>
-
-    <div className="metric">
-      <small>전송 대기</small>
-      <h3>{queue.length}건</h3>
-    </div>
-  </div>
-
-  <p>동기화 상태: {sending ? '전송 중...' : syncStatus}</p>
-
-<p>
-  현재 전송 모드: {compactMode ? '절약 모드' : '일반 모드'}
-</p>
-
-<label>
-  <input
-    type="checkbox"
-    checked={forceCompact}
-    onChange={(e) => setForceCompact(e.target.checked)}
-  />
-  절약 모드 강제 적용 (테스트용)
-</label>
-
-{lastTransfer && (
-  <div className="transfer-result">
-    <p>기존 데이터: {lastTransfer.original} Bytes</p>
-    <p>실제 전송 데이터: {lastTransfer.sent} Bytes</p>
-    <p>
-      데이터 절감률: {
-        ((1 - lastTransfer.sent / lastTransfer.original) * 100).toFixed(1)
-      }%
-    </p>
-  </div>
-)}
-</section>
-
-        <section className="panel">
-          <h2>전송 대기 목록</h2>
-
-          {queue.length === 0 && (
-            <p>전송 대기 중인 요청이 없습니다.</p>
-          )}
-
-          {queue.map((item) => (
-            <div className="queue-item" key={item.id}>
-              <p>{item.message}</p>
-              <small>
-                {new Date(item.createdAt).toLocaleString()}
-              </small>
-              <span className="pending">전송 대기</span>
-            </div>
-          ))}
-        </section>
-      </main>
-    </div>
+    <UserDashboard
+      online={online}
+      network={network}
+      rescueLocation={rescueLocation}
+      message={message}
+      setMessage={setMessage}
+      priority={priority}
+      setPriority={setPriority}
+      saveMessage={saveMessage}
+      queue={queue}
+      sending={sending}
+      syncStatus={syncStatus}
+      compactMode={compactMode}
+      forceCompact={forceCompact}
+      setForceCompact={setForceCompact}
+      lastTransfer={lastTransfer}
+      retryInfo={retryInfo}
+      onAdmin={() => setAdminMode(true)}
+    />
   )
 }
 

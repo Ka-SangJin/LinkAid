@@ -11,7 +11,7 @@ export async function analyzeMessage(message) {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
       },
       body: JSON.stringify({
         model: 'openai/gpt-oss-20b',
@@ -28,12 +28,12 @@ export async function analyzeMessage(message) {
 
               reason에는 분류 이유를 한국어로 간단히 작성한다.
               불확실한 경우 관리자 검토가 필요하다고 표시한다.
-            `
+            `,
           },
           {
             role: 'user',
-            content: message
-          }
+            content: message,
+          },
         ],
         response_format: {
           type: 'json_schema',
@@ -45,27 +45,27 @@ export async function analyzeMessage(message) {
               properties: {
                 category: {
                   type: 'string',
-                  enum: ['urgent_review', 'manual_review']
+                  enum: ['urgent_review', 'manual_review'],
                 },
                 reason: {
-                  type: 'string'
-                }
+                  type: 'string',
+                },
               },
               required: ['category', 'reason'],
-              additionalProperties: false
-            }
-          }
+              additionalProperties: false,
+            },
+          },
         },
         reasoning_effort: 'low',
-        max_completion_tokens: 700
+        max_completion_tokens: 700,
       }),
-      signal: AbortSignal.timeout(15000)
-    }
+      signal: AbortSignal.timeout(15000),
+    },
   )
 
   if (!response.ok) {
-  throw new Error(`Groq API 오류: HTTP ${response.status}`)
-}
+    throw new Error(`Groq API 오류: HTTP ${response.status}`)
+  }
 
   const data = await response.json()
 

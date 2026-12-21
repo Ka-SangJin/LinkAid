@@ -12,20 +12,13 @@ type MapMessage = {
   }
 }
 
-export default function RescueMap({
-  messages,
-}: {
-  messages: MapMessage[]
-}) {
+export default function RescueMap({ messages }: { messages: MapMessage[] }) {
   const mapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!mapRef.current) return
 
-    const map = L.map(mapRef.current).setView(
-      [36.5, 127.8],
-      7
-    )
+    const map = L.map(mapRef.current).setView([36.5, 127.8], 7)
 
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
